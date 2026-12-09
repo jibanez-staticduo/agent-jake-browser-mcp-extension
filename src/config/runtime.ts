@@ -30,6 +30,8 @@ export const STORAGE_KEYS = {
   label: 'ajb.label',
   connectionId: 'ajb.connectionId',
   pairCode: 'ajb.pairCode',
+  /** 'manual' when a person typed the URL; 'deployment' when the bootstrap filled it from the server. */
+  serverUrlSource: 'ajb.serverUrlSource',
 } as const;
 
 export interface ParsedServerUrl {
@@ -211,6 +213,85 @@ export async function resolveServer(rawUrl: string) {
   return { ...buildServer, source: 'build' as const };
 }
 
+/**
+ * Decide the server URL a deployment should supply, or null to leave things as they are.
+ *
+ * Pure: the caller reads storage, derives the origin from the baked feed URL and fetches the
+ * server's wsUrl, then passes the outcome here. The deployment owns its server URL (the value its
+ * server answers `/connections` with, the same one config.json carries); this only fills or refreshes
+ * it when the install has no URL of its own — never over a manual URL, never over a packaged
+ * config.json. A build with no feed URL (dev) stays on the local-only default.
+ */
+export function resolveDeploymentUrl(opts: {
+  hasManual: boolean;
+  hasBundleConfig: boolean;
+  source: unknown;
+  allowRefresh: boolean;
+  latestUrl: string;
+  fetchedWsUrl: unknown;
+  currentUrl: string;
+}): string | null {
+  const fromDeployment = opts.source === 'deployment';
+  if (!fromDeployment && opts.hasManual) return null;
+  // A URL the deployment set is refreshed only on install/update, never on every service-worker
+  // start — that would be polling the server on each wake.
+  if (fromDeployment && !opts.allowRefresh) return null;
+  if (!fromDeployment && !opts.hasManual && opts.hasBundleConfig) return null;
+  if (!opts.latestUrl) return null;
+  const ws = opts.fetchedWsUrl;
+  if (typeof ws !== 'string' || !parseWsUrl(ws)) return null;
+  if (ws === opts.currentUrl) return null;
+  return ws;
+}
+
+function deploymentOrigin(latestUrl: string): string | null {
+  if (!latestUrl) return null;
+  try { return new URL(latestUrl).origin; } catch { return null; }
+}
+
+/**
+ * Point this browser at the deployment's server when it has no URL of its own.
+ *
+ * A build shipped without config.json and without a manual URL would otherwise fall to the
+ * local-only default and never recover (the 426 on a fresh install). The deployment's own server —
+ * the one that published the update feed — is the source of truth for its wsUrl, the same value
+ * config.json carries, read live. Opt-in: only runs when the operator baked VITE_LATEST_URL.
+ *
+ * Called on service-worker start (fill only) and on install/update (refresh too): a self-update ends
+ * in chrome.runtime.reload(), which fires neither onInstalled nor onStartup, so the startup fill is
+ * what recovers a browser that lost its config on an update. refresh=true (install/update) also
+ * re-reads a URL the deployment set itself; startup leaves it alone so it never polls the server.
+ * shortcut: a bootstrapped URL is refreshed on install/update, not on a live config edit; to move
+ * browsers without a re-publish, change the feed and let them update.
+ */
+export async function bootstrapServerUrlFromDeployment(opts: { refresh?: boolean } = {}): Promise<boolean> {
+  const stored = await storageGet([STORAGE_KEYS.serverUrl, STORAGE_KEYS.serverUrlSource]);
+  const currentUrl = typeof stored[STORAGE_KEYS.serverUrl] === 'string' ? (stored[STORAGE_KEYS.serverUrl] as string) : '';
+  const hasManual = currentUrl.trim() !== '';
+  const source = stored[STORAGE_KEYS.serverUrlSource];
+  const fromDeployment = source === 'deployment';
+  // Decide before fetching so a well-configured browser does no network on each service-worker wake.
+  if (!fromDeployment && hasManual) return false;
+  if (fromDeployment && !opts.refresh) return false;
+  if (!hasManual && (await loadBundleConfig()) !== null) return false;
+  const origin = deploymentOrigin(CONFIG.LATEST_URL);
+  if (!origin) return false;
+  let fetchedWsUrl: unknown = null;
+  try {
+    const res = await fetch(`${origin}/connections`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
+    if (res.ok) fetchedWsUrl = (await res.json() as { wsUrl?: unknown }).wsUrl;
+  } catch {
+    return false;
+  }
+  const wsUrl = resolveDeploymentUrl({
+    hasManual, hasBundleConfig: false, source, allowRefresh: opts.refresh === true,
+    latestUrl: CONFIG.LATEST_URL, fetchedWsUrl, currentUrl,
+  });
+  if (!wsUrl) return false;
+  await storageSet({ [STORAGE_KEYS.serverUrl]: wsUrl, [STORAGE_KEYS.serverUrlSource]: 'deployment' });
+  return true;
+}
+
 /** Read the server and its editable fields from one storage snapshot. */
 export async function getServerSettings() {
   const stored = await storageGet([
@@ -263,7 +344,11 @@ export async function writeServerSettings(
     serverRevision = crypto.randomUUID();
     values[STORAGE_KEYS.serverRevision] = serverRevision;
   }
-  if (serverUrl !== undefined) values[STORAGE_KEYS.serverUrl] = serverUrl;
+  if (serverUrl !== undefined) {
+    values[STORAGE_KEYS.serverUrl] = serverUrl;
+    // A save from the popup is a person's choice: it wins over the deployment bootstrap for good.
+    values[STORAGE_KEYS.serverUrlSource] = 'manual';
+  }
   if (token !== undefined) {
     values[STORAGE_KEYS.token] = token;
     values[STORAGE_KEYS.tokenUrl] = effectiveUrl;
