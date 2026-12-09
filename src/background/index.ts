@@ -42,6 +42,7 @@ import {
 } from './update-check';
 import { chromeSelfUpdateDeps, cleanupAfterUpdate, maybeSelfUpdate, recordLastAuto, restoreDownloadUi, selfUpdateNow } from './self-update';
 import {
+  bootstrapServerUrlFromDeployment,
   getEffectiveConfig,
   getServerSettings,
   parseWsUrl,
@@ -112,6 +113,11 @@ async function initialize(): Promise<void> {
   const handleMessage = createToolHandlers(tabManager);
   copilotGate = createCopilotTrafficGate(tabManager, handleMessage);
   wsClient.setMessageHandler((message) => copilotGate!.handleMcp(message));
+
+  // Take the deployment's server URL before the first connect when this install has none of its
+  // own: a self-update ends in chrome.runtime.reload() (no onInstalled), so this is what recovers a
+  // browser that lost its config on an update. Fill-only here (no refresh) to avoid polling.
+  await bootstrapServerUrlFromDeployment().catch(() => {});
 
   // Start connection loop for local MCP
   startConnectionLoop();
@@ -461,6 +467,9 @@ async function handlePopupMessage(message: {
  */
 chrome.runtime.onInstalled.addListener((details) => {
   log.info(`Extension installed: ${details.reason}`);
+  // On a real install/update, fill or refresh the deployment's server URL (a self-update reload does
+  // not reach here — initialize() covers that case).
+  void bootstrapServerUrlFromDeployment({ refresh: true }).catch(() => {});
   void ensureUpdateAlarm();
   void runUpdateCheck();
 });

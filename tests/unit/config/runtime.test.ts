@@ -332,6 +332,7 @@ describe('getEffectiveConfig token', () => {
     expect(mockChrome.storage.local.set).toHaveBeenCalledTimes(1);
     expect(mockChrome.storage.local.set).toHaveBeenCalledWith({
       [STORAGE_KEYS.serverUrl]: 'https://TARGET.example/ws/',
+      [STORAGE_KEYS.serverUrlSource]: 'manual',
       [STORAGE_KEYS.token]: 'new-token',
       [STORAGE_KEYS.tokenUrl]: 'wss://target.example/ws',
       [STORAGE_KEYS.serverRevision]: saved.serverRevision,
