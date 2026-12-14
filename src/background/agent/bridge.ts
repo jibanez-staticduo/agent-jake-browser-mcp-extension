@@ -23,7 +23,7 @@ import { openServer, type ServerPlugin } from './mcp-server';
 import { readCopilotSettings as loadCopilotSettings } from '@/utils/copilot-settings';
 import { formatPageContext } from './context';
 
-type HandleMessage = (message: IncomingMessage, signal?: AbortSignal) => Promise<OutgoingMessage>;
+type HandleMessage = (message: IncomingMessage, signal?: AbortSignal, connectionSignal?: AbortSignal) => Promise<OutgoingMessage>;
 
 /** Las dos herramientas que se llevan el objetivo a otra pestaña; con la chincheta puesta, no. */
 const LEAVES_TAB = new Set<string>(['browser_switch_tab', 'browser_new_tab']);
@@ -101,7 +101,7 @@ export function createCopilotTrafficGate(tabManager: TabManager, handleMessage: 
   }
 
   return {
-    handleMcp(message: IncomingMessage): Promise<OutgoingMessage> {
+    handleMcp(message: IncomingMessage, connectionSignal?: AbortSignal): Promise<OutgoingMessage> {
       // La recarga es control del despliegue, no una herramienta: si se gatea, un panel con una
       // aprobación pendiente bloquea para siempre que este navegador se ponga al día (medido 16-10,
       // el primer merge tras INFRA-858: `502 Copilot is using this browser` y el job rojo).
@@ -109,11 +109,12 @@ export function createCopilotTrafficGate(tabManager: TabManager, handleMessage: 
       if (UNGATED.has(message.type)) return handleMessage(message);
       const arrivedAt = Date.now();
       const checked = async (signal?: AbortSignal): Promise<OutgoingMessage> => {
+        if (connectionSignal?.aborted) return refusal(message.id, 'DISCONNECTED', 'The browser connection ended.');
         const tab = await tabOf(message);
         if (tab !== null && copilotTabs.has(tab)) {
           return refusal(message.id, 'COPILOT_BUSY', 'Copilot is using this tab; retry when it finishes.');
         }
-        return handleMessage(message, signal);
+        return handleMessage(message, signal, connectionSignal);
       };
       // A frozen tab must not starve what cannot hang on one (PAGE_FREE): it answers now, queue or not.
       if (PAGE_FREE.has(message.type)) return checked();

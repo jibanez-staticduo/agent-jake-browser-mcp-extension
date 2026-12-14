@@ -25,6 +25,7 @@ import { generateCompactState, formatCompactState, findCompact } from './compact
 import { handleClearField, handleDispatchDrop, handleFieldLength, handleFillField, handleSetFieldText } from './form-actions';
 
 import { readSecret } from './read-secret';
+import { preparePrivateField, writePrivateField, submitPrivateField } from './private-fill';
 
 // Visual highlight overlay
 let highlightOverlay: HTMLDivElement | null = null;
@@ -35,9 +36,15 @@ let highlightOverlay: HTMLDivElement | null = null;
 chrome.runtime.onMessage.addListener(
   (
     request: ContentScriptRequest,
-    _sender: chrome.runtime.MessageSender,
+    sender: chrome.runtime.MessageSender,
     sendResponse: (response: ContentScriptResponse) => void
   ) => {
+    if (typeof request?.action !== 'string') return;
+    if (request.action.startsWith('privateField')) {
+      const background = chrome.runtime.getManifest().background;
+      if (sender.id !== chrome.runtime.id || sender.tab !== undefined || !background ||
+          !('service_worker' in background) || sender.url !== chrome.runtime.getURL(background.service_worker)) return;
+    }
     handleRequest(request)
       .then(result => sendResponse({ success: true, data: result }))
       .catch(error => sendResponse({ success: false, error: error.message }));
@@ -52,6 +59,14 @@ chrome.runtime.onMessage.addListener(
  */
 async function handleRequest(request: ContentScriptRequest): Promise<unknown> {
   const { action, payload } = request;
+
+  if (action.startsWith('privateField')) {
+    try {
+      if (action === 'privateFieldPrepare') return preparePrivateField(payload as Parameters<typeof preparePrivateField>[0]);
+      if (action === 'privateFieldWrite') return writePrivateField(payload as Parameters<typeof writePrivateField>[0]);
+      if (action === 'privateFieldSubmit') return await submitPrivateField(payload as Parameters<typeof submitPrivateField>[0]);
+    } catch { return false; }
+  }
 
   switch (action) {
     case 'generateState':

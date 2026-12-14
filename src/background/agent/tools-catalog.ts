@@ -140,7 +140,7 @@ export const META_TOOLS = new Set(['ask_user', 'update_plan', 'present_plan']);
  * Nombres que el panel ya ejecuta por su cuenta. Un servidor MCP anuncia los suyos (sus `browser_*`):
  * con estos fuera, del servidor solo entran los plugins.
  */
-export const INTERNAL_TOOL_NAMES = new Set(['browser_read_secret']);
+export const INTERNAL_TOOL_NAMES = new Set(['browser_read_secret', 'private_fill_prepare', 'private_fill_write', 'private_fill_submit', 'browser_fill_secret', 'browser_submit_secret']);
 
 export const LOCAL_TOOL_NAMES = new Set(
   [...AGENT_TOOLS, SCREENSHOT_TOOL, ASK_USER_TOOL, UPDATE_PLAN_TOOL, PRESENT_PLAN_TOOL].map((t) => t.function.name),

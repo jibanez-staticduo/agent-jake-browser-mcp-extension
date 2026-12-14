@@ -38,6 +38,8 @@ function fakeContext(resolveTarget = vi.fn(async () => ({ frameId: 0, selector: 
     tabManager: {
       tabId: () => Promise.resolve(7),
       startNewTabDetection: vi.fn(),
+      beginPopupGesture: vi.fn(),
+      endPopupGesture: vi.fn(),
       stopNewTabDetection: vi.fn(() => null),
       runPasskeyCeremony,
     },

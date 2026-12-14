@@ -1,3 +1,4 @@
+import { isPrivateFillMessage } from './private-fill';
 /**
  * WebSocket client for connecting to browser-mcp server.
  * Handles connection lifecycle, reconnection, and message routing.
@@ -9,7 +10,7 @@ import { buildDisplayUrl, buildWsUrl, getEffectiveConfig, serverRequiresToken } 
 import { logConnection, logError } from './activity-log';
 import type { IncomingMessage, OutgoingMessage } from '@/types/messages';
 
-type MessageHandler = (message: IncomingMessage) => Promise<OutgoingMessage>;
+type MessageHandler = (message: IncomingMessage, connectionSignal?: AbortSignal) => Promise<OutgoingMessage>;
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
@@ -24,6 +25,7 @@ interface ConnectionAttempt {
 
 export class WebSocketClient {
   private socket: WebSocket | null = null;
+  private connectionLifetime: AbortController | null = null;
   private messageHandler: MessageHandler | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -127,6 +129,7 @@ export class WebSocketClient {
     log.info(`Connecting to ${displayUrl}`);
     const socket = new WebSocket(buildWsUrl(cfg));
     this.socket = socket;
+    this.connectionLifetime = new AbortController();
 
     socket.onopen = () => {
       if (this.socket !== socket || this.connectionAttempt !== attempt) return;
@@ -139,6 +142,7 @@ export class WebSocketClient {
 
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
+      this.connectionLifetime?.abort();
       log.info(`WebSocket closed: ${event.code} ${event.reason}`);
       this.stopHeartbeat();
       this.socket = null;
@@ -166,6 +170,7 @@ export class WebSocketClient {
    * Disconnect from the server.
    */
   disconnect(): void {
+    this.connectionLifetime?.abort();
     if (this.connectionAttempt) this.completeConnection(this.connectionAttempt, false);
     this.awaitingTokenUrl = '';
     this.shouldReconnect = false;
@@ -276,7 +281,7 @@ export class WebSocketClient {
     try {
       const message = JSON.parse(data) as IncomingMessage;
       messageId = message.id;
-      secret = message.type === 'browser_read_secret' || (message.type === 'browser_type' && message.payload?.secret === true);
+      secret = isPrivateFillMessage(message.type) || message.type === 'browser_read_secret' || (message.type === 'browser_type' && message.payload?.secret === true);
       log.info('[WS] Received message:', message.type, message.id);
 
       if (!this.messageHandler) {
@@ -293,7 +298,9 @@ export class WebSocketClient {
       }
 
       log.info('[WS] Calling message handler for:', message.type);
-      const response = await this.messageHandler(message);
+      const response = secret && isPrivateFillMessage(message.type)
+        ? await this.messageHandler(message, this.connectionLifetime?.signal)
+        : await this.messageHandler(message);
       log.info('[WS] Message handler returned, sending response');
       this.sendOnSocket(socket, response);
     } catch (error) {

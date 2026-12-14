@@ -19,8 +19,8 @@ class FakeSocket {
   close = vi.fn();
   constructor(public url: string) { FakeSocket.instances.push(this); }
   open() { this.readyState = 1; this.onopen?.(); }
-  receive(id: string) {
-    this.onmessage?.({ data: JSON.stringify({ id, type: 'browser_list_tabs', payload: {} }) });
+  receive(id: string, type = 'browser_list_tabs') {
+    this.onmessage?.({ data: JSON.stringify({ id, type, payload: {} }) });
   }
 }
 const cfg: RuntimeServerConfig = {
@@ -129,6 +129,34 @@ describe('WebSocket connection replacement', () => {
 });
 
 describe('WebSocket response routing', () => {
+  it('cancels the lifetime of private operations from a replaced socket', async () => {
+    const hold = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    const delivered: string[] = [];
+    client.setMessageHandler(async ({ id }, signal) => {
+      signals.push(signal!);
+      if (id === 'old') await hold.promise;
+      if (!signal?.aborted) delivered.push(id);
+      return { id, success: true };
+    });
+    mocks.config.mockResolvedValue({ ...cfg, token: 'fixture-token' });
+    const connecting = client.connect();
+    await settle();
+    FakeSocket.instances[0].open();
+    await connecting;
+    FakeSocket.instances[0].receive('old', 'private_fill_write');
+
+    const reloading = client.reload();
+    expect(signals[0].aborted).toBe(true);
+    await settle();
+    FakeSocket.instances[1].open();
+    await reloading;
+    FakeSocket.instances[1].receive('new', 'private_fill_write');
+    hold.resolve();
+    await settle();
+    expect(signals[1].aborted).toBe(false);
+    expect(delivered).toEqual(['new']);
+  });
   it.each(['result', 'error'] as const)('discards a pending %s when the socket is replaced', async (outcome) => {
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });

@@ -4,6 +4,8 @@
  */
 
 import type { CallTab, TabManager } from './tab-manager';
+import { isPrivateFillMessage } from './private-fill';
+import { scheduleExtensionReload } from './self-update';
 import type { IncomingMessage, OutgoingMessage, ToolName as MessageToolName } from '@/types/messages';
 import { log, withSecretLogging } from '@/utils/logger';
 import { logTool, logError } from './activity-log';
@@ -79,11 +81,17 @@ export async function routeToTargetTab(
 
 /** Pinned methods that act now, so the call's tab must already be resolved when they are used. */
 const SYNC_PINNED = new Set<PropertyKey>([
-  'beginFileChooser', 'endFileChooser', 'startNewTabDetection', 'stopNewTabDetection',
+  'beginFileChooser', 'endFileChooser', 'startNewTabDetection', 'stopNewTabDetection', 'beginPopupGesture', 'endPopupGesture',
   'isAutoAttached', 'reapplyLiveConnectionUi',
 ]);
 
 /** Pinned methods that name a tab only when the caller gives one (close this tab, send this back). */
+const PAGE_FREE = new Set([
+  'browser_list_tabs', 'browser_find_tab', 'browser_new_tab', 'browser_wait', 'browser_close_window',
+]);
+const PROTECTED_ALLOWED = new Set(['browser_close_tab']);
+const ACTIVE_CODE = new Set(['browser_evaluate', 'browser_iframe_eval', 'browser_iframe_click', 'browser_cdp', 'browser_upload_file']);
+
 const OPTIONAL_PINNED = new Set<PropertyKey>(['closeTab', 'sendTabToBack']);
 
 /** Pinned methods that may resolve the call's tab themselves (binding the tab in front if none). */
@@ -139,7 +147,7 @@ export function pinnedToTab(tabManager: TabManager, routed: number | null, fence
 }
 
 /** What a cut call may still do from its catch/finally: let go of what it took, never act. */
-const LETTING_GO = new Set<PropertyKey>(['stopNewTabDetection', 'endFileChooser']);
+const LETTING_GO = new Set<PropertyKey>(['stopNewTabDetection', 'endPopupGesture', 'endFileChooser']);
 
 /**
  * The TabManager as one call sees it: once the gate cuts the call (agent/bridge.ts) every method
@@ -180,7 +188,8 @@ export function createToolHandlers(browser: TabManager) {
       // Deploys call it through the server's loopback-only POST /extension/reload, so no Chrome
       // debugging port, screen or human is needed to roll out a new build.
       browser_reload_extension: async () => {
-        setTimeout(() => chrome.runtime.reload(), 300);
+        if (browser.privateFill.hasProtectedTabs()) throw new Error('Private credential isolation is active.');
+        scheduleExtensionReload();
         return { reloading: true, version: chrome.runtime.getManifest().version };
       },
     };
@@ -190,10 +199,11 @@ export function createToolHandlers(browser: TabManager) {
    * Handle one call (from the WebSocket or the copilot). `signal` is the gate's cut: when it
    * aborts, nothing this call left running touches the browser again.
    */
-  return async function handleMessage(message: IncomingMessage, signal = new AbortController().signal): Promise<OutgoingMessage> {
+  return async function handleMessage(message: IncomingMessage, signal = new AbortController().signal, connectionSignal?: AbortSignal): Promise<OutgoingMessage> {
     const { id, type, payload } = message;
+    const privateFill = isPrivateFillMessage(type);
     const readingSecret = type === 'browser_read_secret';
-    const secret = type === 'browser_type' && (payload as { secret?: unknown } | undefined)?.secret === true;
+    const secret = privateFill || (type === 'browser_type' && (payload as { secret?: unknown } | undefined)?.secret === true);
     const execute = async (): Promise<OutgoingMessage> => {
     const startTime = performance.now();
     const tabManager = fencedTabManager(browser, signal);
@@ -201,6 +211,30 @@ export function createToolHandlers(browser: TabManager) {
     log.debug(`[Tool] Received: ${type} (id: ${id})`);
 
     try {
+      if (privateFill) {
+        const lifetime = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal;
+        const result = await browser.privateFill.handle(type, payload, lifetime, browser, connectionSignal);
+        return { id, success: true, result };
+      }
+      if (browser.privateFill?.hasProtectedTabs()) {
+        const refusal = {
+          id, success: false,
+          error: { code: 'PRIVATE_CREDENTIAL_TAB', message: 'Private credential isolation is active. Use browser_submit_secret or close the protected tab.' },
+        };
+        if (ACTIVE_CODE.has(type) || type === 'browser_reload_extension') return refusal;
+        if ((type === 'browser_new_tab' || type === 'browser_navigate') && typeof payload?.url === 'string' &&
+            !/^(?:https?:\/\/|about:blank$)/i.test(payload.url)) return refusal;
+        const named = type === 'browser_switch_tab' || type === 'browser_send_to_back' ? payload?.tabId : payload?.targetTabId;
+        if (!PAGE_FREE.has(type) && !PROTECTED_ALLOWED.has(type)) {
+          const tab = typeof named === 'number' ? named : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id;
+          if (tab !== undefined && browser.privateFill.isProtected(tab)) return refusal;
+        }
+      }
+      const closeId = payload?.tabId ?? payload?.targetTabId;
+      if (type === 'browser_close_tab' && typeof closeId === 'number' && browser.privateFill?.isProtected(closeId)) {
+        const tabId = await tabManager.closeTab(closeId);
+        return { id, success: true, result: { closed: true, tabId } };
+      }
       const routed = await routeToTargetTab(tabManager, payload);
       const handlers = handlersFor(pinnedToTab(tabManager, routed.tabId, signal));
       const handler = handlers[type];

@@ -111,7 +111,7 @@ async function initialize(): Promise<void> {
   // Create tool handlers
   const handleMessage = createToolHandlers(tabManager);
   copilotGate = createCopilotTrafficGate(tabManager, handleMessage);
-  wsClient.setMessageHandler((message) => copilotGate!.handleMcp(message));
+  wsClient.setMessageHandler((message, connectionSignal) => copilotGate!.handleMcp(message, connectionSignal));
 
   // Start connection loop for local MCP
   startConnectionLoop();
@@ -145,10 +145,12 @@ async function updateKeepAliveAlarm(): Promise<void> {
  */
 async function runUpdateCheck(): Promise<void> {
   try {
+    await initialized;
+    if (tabManager?.privateFill.hasProtectedTabs()) return;
     const config = await getEffectiveConfig();
     const state = await checkForUpdate(latestUrlFor(config), chromeUpdateDeps());
     if (state?.available) log.info(`[Update] ${state.latest?.version} published; running ${state.current.version}`);
-    const selfUpdateDeps = chromeSelfUpdateDeps();
+    const selfUpdateDeps = chromeSelfUpdateDeps(() => tabManager?.privateFill.hasProtectedTabs() ?? false);
     const result = await maybeSelfUpdate(state, selfUpdateDeps);
     await recordLastAuto(result, selfUpdateDeps, state?.latest?.build).catch((e) => log.warn('[SelfUpdate] could not store the last automatic result:', e));
     if (result) log.info(`[SelfUpdate] ${result.status}${result.reason ? ` (${result.reason})` : ''}`);
@@ -280,9 +282,11 @@ async function handlePopupMessage(message: {
 
     // «Actualizar ahora» (side panel): a fresh check, then the self-update with the idle rule skipped.
     case 'selfUpdateNow': {
+      await initialized;
+      if (tabManager?.privateFill.hasProtectedTabs()) return { status: 'busy' };
       const config = await getEffectiveConfig();
       const state = await checkForUpdate(latestUrlFor(config), chromeUpdateDeps());
-      return selfUpdateNow(state, chromeSelfUpdateDeps());
+      return selfUpdateNow(state, chromeSelfUpdateDeps(() => tabManager?.privateFill.hasProtectedTabs() ?? false));
     }
 
     case 'getCdpStatus': {
@@ -471,7 +475,7 @@ chrome.runtime.onInstalled.addListener((details) => {
  */
 chrome.debugger.onDetach.addListener(async (source, reason) => {
   const tabId = source.tabId;
-  if (!tabId) return;
+  if (!tabId || tabManager?.privateFill.isProtected(tabId)) return;
   logDebuggerDetached(tabId, reason);
 
   if (tabManager?.markDebuggerDetached(tabId) && reason !== 'canceled_by_user') {
@@ -479,6 +483,7 @@ chrome.debugger.onDetach.addListener(async (source, reason) => {
     await new Promise(resolve => setTimeout(resolve, 500));
 
     try {
+      if (tabManager.privateFill.isProtected(tabId)) return;
       await tabManager.reattachDebugger(tabId);
       log.info('[onDetach] Debugger reattached successfully');
     } catch (error) {
@@ -496,7 +501,7 @@ chrome.tabs.onUpdated.addListener((updatedTabId, changeInfo) => {
     return;
   }
 
-  if (!tabManager?.drivenTabIds().includes(updatedTabId)) {
+  if (!tabManager?.drivenTabIds().includes(updatedTabId) || tabManager.privateFill.isProtected(updatedTabId)) {
     return;
   }
 
