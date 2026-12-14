@@ -144,6 +144,7 @@ async function updateKeepAliveAlarm(): Promise<void> {
  * the extension, and every UPDATE_PERIOD_MINUTES.
  */
 async function runUpdateCheck(): Promise<void> {
+  if (tabManager?.privateFill.hasProtectedTabs()) return;
   try {
     const config = await getEffectiveConfig();
     const state = await checkForUpdate(latestUrlFor(config), chromeUpdateDeps());
@@ -280,6 +281,7 @@ async function handlePopupMessage(message: {
 
     // «Actualizar ahora» (side panel): a fresh check, then the self-update with the idle rule skipped.
     case 'selfUpdateNow': {
+      if (tabManager?.privateFill.hasProtectedTabs()) return { status: 'busy' };
       const config = await getEffectiveConfig();
       const state = await checkForUpdate(latestUrlFor(config), chromeUpdateDeps());
       return selfUpdateNow(state, chromeSelfUpdateDeps());
@@ -471,7 +473,7 @@ chrome.runtime.onInstalled.addListener((details) => {
  */
 chrome.debugger.onDetach.addListener(async (source, reason) => {
   const tabId = source.tabId;
-  if (!tabId) return;
+  if (!tabId || tabManager?.privateFill.isProtected(tabId)) return;
   logDebuggerDetached(tabId, reason);
 
   if (tabManager?.markDebuggerDetached(tabId) && reason !== 'canceled_by_user') {
@@ -479,6 +481,7 @@ chrome.debugger.onDetach.addListener(async (source, reason) => {
     await new Promise(resolve => setTimeout(resolve, 500));
 
     try {
+      if (tabManager.privateFill.isProtected(tabId)) return;
       await tabManager.reattachDebugger(tabId);
       log.info('[onDetach] Debugger reattached successfully');
     } catch (error) {
@@ -496,7 +499,7 @@ chrome.tabs.onUpdated.addListener((updatedTabId, changeInfo) => {
     return;
   }
 
-  if (!tabManager?.drivenTabIds().includes(updatedTabId)) {
+  if (!tabManager?.drivenTabIds().includes(updatedTabId) || tabManager.privateFill.isProtected(updatedTabId)) {
     return;
   }
 

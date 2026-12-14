@@ -1,3 +1,4 @@
+import { isPrivateFillMessage } from './private-fill';
 /**
  * WebSocket client for connecting to browser-mcp server.
  * Handles connection lifecycle, reconnection, and message routing.
@@ -276,7 +277,7 @@ export class WebSocketClient {
     try {
       const message = JSON.parse(data) as IncomingMessage;
       messageId = message.id;
-      secret = message.type === 'browser_read_secret' || (message.type === 'browser_type' && message.payload?.secret === true);
+      secret = isPrivateFillMessage(message.type) || message.type === 'browser_read_secret' || (message.type === 'browser_type' && message.payload?.secret === true);
       log.info('[WS] Received message:', message.type, message.id);
 
       if (!this.messageHandler) {

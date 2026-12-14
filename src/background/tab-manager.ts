@@ -1,3 +1,4 @@
+import { PrivateFill } from './private-fill';
 /**
  * Manages the tabs the agent drives. Each tab holds its own debugger session and its own state:
  * two sessions working in different tabs never touch each other (INFRA-907).
@@ -176,7 +177,7 @@ export interface CallTab extends Omit<TabManager, PinnedMethodName | 'markDebugg
   beginFileChooser(): void;
   endFileChooser(): void;
   startNewTabDetection(): void;
-  stopNewTabDetection(): TabInfo | null;
+  stopNewTabDetection(): (TabInfo & { openerTabId: number }) | null;
   runPasskeyCeremony<T>(mode: PasskeyMode, action: () => Promise<T>, options?: PasskeyCeremonyOptions): Promise<{ result: T; passkey: PasskeyOutcome }>;
   closeTab(tabId?: number): Promise<number>;
   sendTabToBack(tabId?: number): Promise<number | null>;
@@ -257,8 +258,8 @@ class TabSession {
   /** The tab is the user's own, reached by auto-attach and not opened or chosen by the agent. */
   autoAttached = false;
   disconnecting = false;
-  pendingNewTab: TabInfo | null = null;
-  newTabListener: ((tab: chrome.tabs.Tab) => void) | null = null;
+  pendingNewTab: (TabInfo & { openerTabId: number }) | null = null;
+  newTabListener: Parameters<typeof chrome.webNavigation.onCreatedNavigationTarget.addListener>[0] | null = null;
   fileChooserInProgress = false;
   webauthnPinIdentifier: string | null = null;
   webauthnAuthenticatorId: string | null = null;
@@ -272,6 +273,7 @@ export interface CdpStatus {
 }
 
 export class TabManager {
+  readonly privateFill = new PrivateFill();
   private readonly agentWindows = new AgentWindows();
   /** One per tab the agent drives. The debugger is exclusive per tab, so this is the unit of isolation. */
   private readonly sessions = new Map<number, TabSession>();
@@ -313,6 +315,7 @@ export class TabManager {
       void this.saveDrivenTabs();
     });
 
+    await this.privateFill.initialize();
     const stored = await chrome.storage.local.get([DEBUGGER.STORAGE_KEY, DEBUGGER.AUTO_ATTACHED_KEY, LEGACY_TAB_KEY, LEGACY_AUTO_ATTACHED_KEY]);
     // Before INFRA-907 these keys held the single connected tab: adopt it so the upgrade does not
     // drop the close guard off a tab the agent was driving.
@@ -332,6 +335,9 @@ export class TabManager {
 
   /** Probe one tab without changing the debugger sessions of the other tabs. */
   async getCdpStatus(tabId: number | null = this.drivenTabIds()[0] ?? null): Promise<CdpStatus> {
+    if (tabId !== null && this.privateFill.isProtected(tabId)) {
+      return { connectedTabId: tabId, debuggerAttached: false, canExecuteCdp: false, lastCdpError: 'Private credential tab' };
+    }
     if (tabId === null) return { connectedTabId: null, debuggerAttached: false, canExecuteCdp: false, lastCdpError: 'CDP_NOT_READY: No tab connected' };
     let attached = await this.isDebuggerAttached(tabId);
     let error: string | null = null;
@@ -379,6 +385,7 @@ export class TabManager {
    * If tabUrl is chrome://newtab/, navigates to about:blank first.
    */
   async connectTab(tabId: number, tabUrl?: string, options: { autoAttached?: boolean } = {}): Promise<void> {
+    if (this.privateFill.isProtected(tabId)) throw new Error('Private credential tab');
     // If tab is chrome://newtab/, navigate to about:blank first
     // (Chrome blocks extensions from accessing chrome:// URLs)
     if (tabUrl === 'chrome://newtab/') {
@@ -1105,7 +1112,9 @@ export class TabManager {
       return; // an event of a tab we do not drive (another session's, DevTools', the user's)
     }
 
-    if (session.captureEvents) session.events.handle(method, params as Record<string, unknown> | undefined);
+    if (session.captureEvents && !this.privateFill.isProtected(source.tabId!)) {
+      session.events.handle(method, params as Record<string, unknown> | undefined);
+    }
 
     for (const waiter of this.eventWaiters) {
       if (waiter.method === method && waiter.tabId === source.tabId && waiter.generation === session.generation) {
@@ -1269,8 +1278,8 @@ export class TabManager {
 
     return tabs.map(tab => ({
       id: tab.id!,
-      url: tab.url || '',
-      title: tab.title || '',
+      url: this.privateFill.isProtected(tab.id!) ? '' : tab.url || '',
+      title: this.privateFill.isProtected(tab.id!) ? 'Private credential tab' : tab.title || '',
       // Only mark the specific current tab as active
       active: tab.id === currentTabId,
       connected: this.driving(tab.id!) !== undefined,
@@ -1400,35 +1409,27 @@ export class TabManager {
 
     // Remove existing listener if any
     if (session.newTabListener) {
-      chrome.tabs.onCreated.removeListener(session.newTabListener);
+      chrome.webNavigation.onCreatedNavigationTarget.removeListener(session.newTabListener);
     }
 
-    session.newTabListener = (tab: chrome.tabs.Tab) => {
-      if (tab.id && tab.id !== tabId) {
-        log.info(`[NewTabDetection] New tab opened: ${tab.id}, url: ${tab.url || tab.pendingUrl || 'unknown'}`);
-        session.pendingNewTab = {
-          id: tab.id,
-          url: tab.url || tab.pendingUrl || '',
-          title: tab.title || '',
-          active: tab.active,
-          connected: false,
-        };
-      }
+    session.newTabListener = ({ tabId: createdId, sourceTabId, sourceFrameId, url }) => {
+      if (sourceTabId !== tabId || sourceFrameId !== 0 || !/^https?:/i.test(url)) return;
+      session.pendingNewTab = { id: createdId, openerTabId: tabId, url, title: '', active: false, connected: false };
     };
 
-    chrome.tabs.onCreated.addListener(session.newTabListener);
+    chrome.webNavigation.onCreatedNavigationTarget.addListener(session.newTabListener);
     log.debug('[NewTabDetection] Started listening for new tabs');
   }
 
   /**
    * Stop watching one tab and return any tab it opened, or null.
    */
-  stopNewTabDetection(tabId: number): TabInfo | null {
+  stopNewTabDetection(tabId: number): (TabInfo & { openerTabId: number }) | null {
     const session = this.sessions.get(tabId);
     if (!session) return null;
 
     if (session.newTabListener) {
-      chrome.tabs.onCreated.removeListener(session.newTabListener);
+      chrome.webNavigation.onCreatedNavigationTarget.removeListener(session.newTabListener);
       session.newTabListener = null;
       log.debug('[NewTabDetection] Stopped listening for new tabs');
     }

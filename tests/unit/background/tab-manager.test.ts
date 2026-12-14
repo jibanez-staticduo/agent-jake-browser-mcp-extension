@@ -13,6 +13,7 @@ beforeEach(() => {
 
 const mockChrome = {
   storage: {
+    session: { get: vi.fn().mockResolvedValue({}), set: vi.fn().mockResolvedValue(undefined) },
     local: {
       get: vi.fn().mockResolvedValue({}),
       set: vi.fn().mockResolvedValue(undefined),
@@ -66,6 +67,8 @@ const mockChrome = {
     getManifest: vi.fn(() => ({ content_scripts: [{ js: ['content.js'] }] })),
   },
   webNavigation: {
+    onBeforeNavigate: { addListener: vi.fn() },
+    onCreatedNavigationTarget: { addListener: vi.fn(), removeListener: vi.fn() },
     getAllFrames: vi.fn().mockResolvedValue([]),
     onCommitted: {
       addListener: vi.fn(),
