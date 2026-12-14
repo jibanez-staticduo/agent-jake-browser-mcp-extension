@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { TabManager } from './tab-manager';
+import { isExtensionReloading } from './self-update';
 
 const STORAGE_KEY = 'ajb.privateFillTabs';
 const target = z.object({ targetTabId: z.number().int().positive(), sessionId: z.string().min(1) });
@@ -78,7 +79,7 @@ export class PrivateFill {
   async handle(type: string, payload: unknown, signal: AbortSignal, browser: TabManager) {
     if (type === 'private_fill_prepare') {
       const request = field.parse(payload);
-      if (this.isProtected(request.targetTabId)) return { prepared: false };
+      if (isExtensionReloading() || this.isProtected(request.targetTabId)) return { prepared: false };
       const document = await currentDocument(request.targetTabId, request.origin);
       if (!document) return { prepared: false };
       signal.throwIfAborted();
@@ -88,7 +89,7 @@ export class PrivateFill {
         selector: request.selector, ref: request.ref, ticket,
       });
       signal.throwIfAborted();
-      if (!ready) return { prepared: false };
+      if (!ready || isExtensionReloading()) return { prepared: false };
       this.pending.set(request.targetTabId, { ...request, ...document, ticket, expires: Date.now() + 20_000 });
       return { ticket };
     }
@@ -98,7 +99,7 @@ export class PrivateFill {
       const grant = this.pending.get(request.targetTabId);
       if (!grant || grant.ticket !== request.ticket || grant.sessionId !== request.sessionId ||
           Date.now() > grant.expires || this.isProtected(request.targetTabId)) return { filled: false };
-      if (!await this.isCurrent(grant, true) || this.pending.get(request.targetTabId) !== grant) return { filled: false };
+      if (!await this.isCurrent(grant, true) || this.pending.get(request.targetTabId) !== grant || isExtensionReloading()) return { filled: false };
       signal.throwIfAborted();
       this.protectedTabs.add(request.targetTabId);
       browser.eventsFor(request.targetTabId).reset();

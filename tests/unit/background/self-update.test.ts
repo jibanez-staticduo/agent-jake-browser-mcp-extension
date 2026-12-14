@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { zipSync, strToU8, unzipSync } from 'fflate';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { applyUpdate, cleanupAfterUpdate, restoreDownloadUi, recordLastAuto, selfUpdateNow, DownloadStalledError, FILES_KEY, LAST_AUTO_KEY, LOCK_KEY, PENDING_KEY, ATTEMPTS_KEY, UI_DISABLED_KEY, type SelfUpdateDeps } from '@/background/self-update';
+import { applyUpdate, cleanupAfterUpdate, restoreDownloadUi, recordLastAuto, selfUpdateNow, isExtensionReloading, DownloadStalledError, FILES_KEY, LAST_AUTO_KEY, LOCK_KEY, PENDING_KEY, ATTEMPTS_KEY, UI_DISABLED_KEY, type SelfUpdateDeps } from '@/background/self-update';
 import type { UpdateState } from '@/background/update-check';
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -49,6 +49,24 @@ type D = ReturnType<typeof deps>;
 const pkgWrites = (d: D) => d.writes.filter((p) => !p.startsWith('agent-jake-probe-'));
 
 describe('applyUpdate', () => {
+  it('refuses updates for a protected tab, including a manual update', async () => {
+    const d = deps({ hasProtectedTabs: () => true });
+    expect(await applyUpdate(LATEST, 'https://pod/download', d, { manual: true })).toEqual({ status: 'busy' });
+    expect(d.writes).toEqual([]);
+    expect(d.reloaded).toBe(0);
+  });
+
+  it('blocks private writes while an update is awaiting its package', async () => {
+    const payload = Promise.withResolvers<Uint8Array>();
+    const fetching = Promise.withResolvers<void>();
+    const d = deps({ fetchBytes: () => { fetching.resolve(); return payload.promise; } });
+    const result = run(d);
+    await fetching.promise;
+    expect(isExtensionReloading()).toBe(true);
+    payload.resolve(pkg(FILES));
+    expect((await result).status).toBe('applied');
+    expect(isExtensionReloading()).toBe(false);
+  });
   it('rejects an invalid packaged installation before any file write', async () => {
     const d = deps({ resolveInstallDir: async () => { throw new Error('invalid identity'); } });
     expect(await run(d)).toEqual({ status: 'not-eligible', reason: 'invalid-install-config' });

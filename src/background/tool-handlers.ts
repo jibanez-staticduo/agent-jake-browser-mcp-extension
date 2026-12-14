@@ -5,6 +5,7 @@
 
 import type { CallTab, TabManager } from './tab-manager';
 import { isPrivateFillMessage } from './private-fill';
+import { scheduleExtensionReload } from './self-update';
 import type { IncomingMessage, OutgoingMessage, ToolName as MessageToolName } from '@/types/messages';
 import { log, withSecretLogging } from '@/utils/logger';
 import { logTool, logError } from './activity-log';
@@ -187,7 +188,8 @@ export function createToolHandlers(browser: TabManager) {
       // Deploys call it through the server's loopback-only POST /extension/reload, so no Chrome
       // debugging port, screen or human is needed to roll out a new build.
       browser_reload_extension: async () => {
-        setTimeout(() => chrome.runtime.reload(), 300);
+        if (browser.privateFill.hasProtectedTabs()) throw new Error('Private credential isolation is active.');
+        scheduleExtensionReload();
         return { reloading: true, version: chrome.runtime.getManifest().version };
       },
     };

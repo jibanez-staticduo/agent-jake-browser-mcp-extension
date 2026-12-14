@@ -144,12 +144,13 @@ async function updateKeepAliveAlarm(): Promise<void> {
  * the extension, and every UPDATE_PERIOD_MINUTES.
  */
 async function runUpdateCheck(): Promise<void> {
-  if (tabManager?.privateFill.hasProtectedTabs()) return;
   try {
+    await initialized;
+    if (tabManager?.privateFill.hasProtectedTabs()) return;
     const config = await getEffectiveConfig();
     const state = await checkForUpdate(latestUrlFor(config), chromeUpdateDeps());
     if (state?.available) log.info(`[Update] ${state.latest?.version} published; running ${state.current.version}`);
-    const selfUpdateDeps = chromeSelfUpdateDeps();
+    const selfUpdateDeps = chromeSelfUpdateDeps(() => tabManager?.privateFill.hasProtectedTabs() ?? false);
     const result = await maybeSelfUpdate(state, selfUpdateDeps);
     await recordLastAuto(result, selfUpdateDeps, state?.latest?.build).catch((e) => log.warn('[SelfUpdate] could not store the last automatic result:', e));
     if (result) log.info(`[SelfUpdate] ${result.status}${result.reason ? ` (${result.reason})` : ''}`);
@@ -281,10 +282,11 @@ async function handlePopupMessage(message: {
 
     // «Actualizar ahora» (side panel): a fresh check, then the self-update with the idle rule skipped.
     case 'selfUpdateNow': {
+      await initialized;
       if (tabManager?.privateFill.hasProtectedTabs()) return { status: 'busy' };
       const config = await getEffectiveConfig();
       const state = await checkForUpdate(latestUrlFor(config), chromeUpdateDeps());
-      return selfUpdateNow(state, chromeSelfUpdateDeps());
+      return selfUpdateNow(state, chromeSelfUpdateDeps(() => tabManager?.privateFill.hasProtectedTabs() ?? false));
     }
 
     case 'getCdpStatus': {

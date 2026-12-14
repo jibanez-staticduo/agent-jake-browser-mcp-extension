@@ -177,7 +177,7 @@ export interface CallTab extends Omit<TabManager, PinnedMethodName | 'markDebugg
   beginFileChooser(): void;
   endFileChooser(): void;
   startNewTabDetection(): void;
-  stopNewTabDetection(): (TabInfo & { openerTabId: number }) | null;
+  stopNewTabDetection(): (TabInfo & { openerTabId: number; sourceFrameId: number }) | null;
   runPasskeyCeremony<T>(mode: PasskeyMode, action: () => Promise<T>, options?: PasskeyCeremonyOptions): Promise<{ result: T; passkey: PasskeyOutcome }>;
   closeTab(tabId?: number): Promise<number>;
   sendTabToBack(tabId?: number): Promise<number | null>;
@@ -258,7 +258,7 @@ class TabSession {
   /** The tab is the user's own, reached by auto-attach and not opened or chosen by the agent. */
   autoAttached = false;
   disconnecting = false;
-  pendingNewTab: (TabInfo & { openerTabId: number }) | null = null;
+  pendingNewTab: (TabInfo & { openerTabId: number; sourceFrameId: number }) | null = null;
   newTabListener: Parameters<typeof chrome.webNavigation.onCreatedNavigationTarget.addListener>[0] | null = null;
   fileChooserInProgress = false;
   webauthnPinIdentifier: string | null = null;
@@ -1413,8 +1413,8 @@ export class TabManager {
     }
 
     session.newTabListener = ({ tabId: createdId, sourceTabId, sourceFrameId, url }) => {
-      if (sourceTabId !== tabId || sourceFrameId !== 0 || !/^https?:/i.test(url)) return;
-      session.pendingNewTab = { id: createdId, openerTabId: tabId, url, title: '', active: false, connected: false };
+      if (sourceTabId !== tabId || !/^https?:/i.test(url)) return;
+      session.pendingNewTab = { id: createdId, openerTabId: tabId, sourceFrameId, url, title: '', active: false, connected: false };
     };
 
     chrome.webNavigation.onCreatedNavigationTarget.addListener(session.newTabListener);
@@ -1424,7 +1424,7 @@ export class TabManager {
   /**
    * Stop watching one tab and return any tab it opened, or null.
    */
-  stopNewTabDetection(tabId: number): (TabInfo & { openerTabId: number }) | null {
+  stopNewTabDetection(tabId: number): (TabInfo & { openerTabId: number; sourceFrameId: number }) | null {
     const session = this.sessions.get(tabId);
     if (!session) return null;
 

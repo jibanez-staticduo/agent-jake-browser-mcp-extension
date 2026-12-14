@@ -108,6 +108,18 @@ import { TIMEOUTS } from '@/constants/timeouts';
 import { createNavigationHandlers } from '@/background/tools/handlers/navigation';
 import type { HandlerContext } from '@/background/tools/handlers/types';
 import { createStateHandlers } from '@/background/tools/handlers/state';
+
+it('reports an iframe popup from the watched tab with its source frame', () => {
+  const manager = new TabManager();
+  manager.startNewTabDetection(7);
+  const listener = mockChrome.webNavigation.onCreatedNavigationTarget.addListener.mock.lastCall![0];
+  listener({ tabId: 9, sourceTabId: 8, sourceFrameId: 0, url: 'https://other.example.test/' });
+  expect(manager.stopNewTabDetection(7)).toBeNull();
+  manager.startNewTabDetection(7);
+  const next = mockChrome.webNavigation.onCreatedNavigationTarget.addListener.mock.lastCall![0];
+  next({ tabId: 10, sourceTabId: 7, sourceFrameId: 2, url: 'https://popup.example.test/' });
+  expect(manager.stopNewTabDetection(7)).toMatchObject({ id: 10, openerTabId: 7, sourceFrameId: 2 });
+});
 import { createToolContext } from '@/background/tools/utils';
 
 /** A tab the manager already drives, without going through the debugger: the tests below are about

@@ -42,6 +42,7 @@ export interface SelfUpdateDeps {
   setDownloadUi(enabled: boolean): Promise<void>;
   readOwnFile(path: string): Promise<string | null>;
   lastToolActivityAt(): Promise<number | null>;
+  hasProtectedTabs?(): boolean;
   storage: { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void>; remove(key: string): Promise<void> };
   reload(): void;
   notify(problem: SelfUpdateProblem, build: number, installDir?: string): Promise<void>;
@@ -71,6 +72,23 @@ const MAX_ATTEMPTS = 2;
 
 // Same-worker guard: the storage lock below is read-then-write, so two overlapping calls could both pass it.
 let inFlight = false;
+let reloadScheduled = false;
+
+export function isExtensionReloading(): boolean {
+  return inFlight || reloadScheduled;
+}
+
+export function scheduleExtensionReload(): void {
+  if (reloadScheduled) return;
+  reloadScheduled = true;
+  setTimeout(() => {
+    try { chrome.runtime.reload(); }
+    catch (error) {
+      reloadScheduled = false;
+      log.warn('[SelfUpdate] Extension reload failed:', error);
+    }
+  }, 300);
+}
 
 type FileMap = Record<string, number>;
 interface Pending { build: number; previous: FileMap; written: FileMap }
@@ -117,7 +135,8 @@ async function verifiedPackage(zip: Record<string, Uint8Array>, latest: Publishe
 
 export async function applyUpdate(latest: PublishedBuild, zipUrl: string, deps: SelfUpdateDeps, opts: ApplyOptions = {}): Promise<SelfUpdateResult> {
   if (latest.build <= deps.currentBuild) return { status: 'up-to-date' };
-  if (inFlight) return { status: 'locked' };
+  if (isExtensionReloading()) return { status: 'locked' };
+  if (deps.hasProtectedTabs?.()) return { status: 'busy' };
   inFlight = true;
   try {
     const held = await deps.storage.get(LOCK_KEY);
@@ -299,7 +318,7 @@ export function waitForDownload(id: number, path: string, installDir = INSTALL_D
   });
 }
 
-export function chromeSelfUpdateDeps(): SelfUpdateDeps {
+export function chromeSelfUpdateDeps(hasProtectedTabs?: () => boolean): SelfUpdateDeps {
   let targetDir: string | undefined;
   let targetDirPromise: Promise<string> | undefined;
   const resolveTargetDir = () => targetDirPromise ??= loadBundleInstallConfig().then((config) => {
@@ -343,7 +362,8 @@ export function chromeSelfUpdateDeps(): SelfUpdateDeps {
       set: (key, value) => chrome.storage.local.set({ [key]: value }),
       remove: (key) => chrome.storage.local.remove(key),
     },
-    reload: () => { setTimeout(() => chrome.runtime.reload(), 300); },
+    hasProtectedTabs,
+    reload: scheduleExtensionReload,
     async notify(problem, build, installDir) {
       await chrome.notifications.create('ajb-self-update-' + problem, {
         type: 'basic',
