@@ -109,7 +109,7 @@ import { createNavigationHandlers } from '@/background/tools/handlers/navigation
 import type { HandlerContext } from '@/background/tools/handlers/types';
 import { createStateHandlers } from '@/background/tools/handlers/state';
 
-it('reports an iframe popup from the watched tab with its source frame', () => {
+it('keeps ordinary popup reporting but requires one matching browser gesture for a private popup', async () => {
   const manager = new TabManager();
   manager.startNewTabDetection(7);
   const listener = mockChrome.webNavigation.onCreatedNavigationTarget.addListener.mock.lastCall![0];
@@ -118,7 +118,23 @@ it('reports an iframe popup from the watched tab with its source frame', () => {
   manager.startNewTabDetection(7);
   const next = mockChrome.webNavigation.onCreatedNavigationTarget.addListener.mock.lastCall![0];
   next({ tabId: 10, sourceTabId: 7, sourceFrameId: 2, url: 'https://popup.example.test/' });
-  expect(manager.stopNewTabDetection(7)).toMatchObject({ id: 10, openerTabId: 7, sourceFrameId: 2 });
+  expect(manager.stopNewTabDetection(7)).toMatchObject({ id: 10, openerTabId: 7, sourceFrameId: 2, privatePopupEligible: false });
+  manager.startNewTabDetection(7);
+  const top = mockChrome.webNavigation.onCreatedNavigationTarget.addListener.mock.lastCall![0];
+  top({ tabId: 11, sourceTabId: 7, sourceFrameId: 0, url: 'https://popup.example.test/' });
+  expect(manager.stopNewTabDetection(7)).toMatchObject({ id: 11, privatePopupEligible: false });
+  manager.startNewTabDetection(7);
+  manager.beginPopupGesture(7);
+  await manager['handleDebuggerEvent']({ tabId: 7 }, 'Page.windowOpen', { userGesture: true, url: 'https://popup.example.test/' });
+  manager.endPopupGesture(7);
+  const gesture = mockChrome.webNavigation.onCreatedNavigationTarget.addListener.mock.lastCall![0];
+  gesture({ tabId: 11, sourceTabId: 7, sourceFrameId: 0, url: 'https://popup.example.test/' });
+  expect(manager.stopNewTabDetection(7)).toMatchObject({ id: 11, privatePopupEligible: true });
+  manager.startNewTabDetection(7);
+  const multi = mockChrome.webNavigation.onCreatedNavigationTarget.addListener.mock.lastCall![0];
+  multi({ tabId: 12, sourceTabId: 7, sourceFrameId: 0, url: 'https://popup.example.test/' });
+  multi({ tabId: 13, sourceTabId: 7, sourceFrameId: 0, url: 'about:blank' });
+  expect(manager.stopNewTabDetection(7)).toMatchObject({ id: 13, privatePopupEligible: false });
 });
 import { createToolContext } from '@/background/tools/utils';
 

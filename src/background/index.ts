@@ -111,7 +111,7 @@ async function initialize(): Promise<void> {
   // Create tool handlers
   const handleMessage = createToolHandlers(tabManager);
   copilotGate = createCopilotTrafficGate(tabManager, handleMessage);
-  wsClient.setMessageHandler((message) => copilotGate!.handleMcp(message));
+  wsClient.setMessageHandler((message, connectionSignal) => copilotGate!.handleMcp(message, connectionSignal));
 
   // Start connection loop for local MCP
   startConnectionLoop();

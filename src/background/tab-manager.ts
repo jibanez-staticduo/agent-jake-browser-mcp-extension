@@ -14,6 +14,8 @@ import { PageEventLog } from './page-events';
 import { passkeysForHost, rpIdMatchesHost, savePasskeys, summarize, type PasskeySummary, type StoredPasskey } from './passkey-vault';
 import { captureTopBand, findUsePasskeyButton, ONEPASSWORD_CLICK_HOST, ONEPASSWORD_PROMPT_ELEMENT, type PromptPoint } from './onepassword-prompt';
 
+type DetectedPopup = TabInfo & { openerTabId: number; sourceFrameId: number; privatePopupEligible: boolean };
+
 /**
  * Runs in every document of a controlled tab (see installWebAuthnGuard). Pins
  * navigator.credentials.get/create to CredentialsContainer.prototype — Chrome's own
@@ -162,7 +164,7 @@ interface CdpCredential {
  */
 export type PinnedMethodName =
   | 'sendDebuggerCommand' | 'waitForDebuggerEvent' | 'beginFileChooser' | 'endFileChooser'
-  | 'startNewTabDetection' | 'stopNewTabDetection' | 'runPasskeyCeremony' | 'closeTab'
+  | 'startNewTabDetection' | 'stopNewTabDetection' | 'beginPopupGesture' | 'endPopupGesture' | 'runPasskeyCeremony' | 'closeTab'
   | 'sendTabToBack' | 'reapplyLiveConnectionUi' | 'isAutoAttached';
 
 export interface CallTab extends Omit<TabManager, PinnedMethodName | 'markDebuggerDetached' | 'reattachDebugger'> {
@@ -177,7 +179,9 @@ export interface CallTab extends Omit<TabManager, PinnedMethodName | 'markDebugg
   beginFileChooser(): void;
   endFileChooser(): void;
   startNewTabDetection(): void;
-  stopNewTabDetection(): (TabInfo & { openerTabId: number; sourceFrameId: number }) | null;
+  beginPopupGesture(): void;
+  endPopupGesture(): void;
+  stopNewTabDetection(): DetectedPopup | null;
   runPasskeyCeremony<T>(mode: PasskeyMode, action: () => Promise<T>, options?: PasskeyCeremonyOptions): Promise<{ result: T; passkey: PasskeyOutcome }>;
   closeTab(tabId?: number): Promise<number>;
   sendTabToBack(tabId?: number): Promise<number | null>;
@@ -258,7 +262,10 @@ class TabSession {
   /** The tab is the user's own, reached by auto-attach and not opened or chosen by the agent. */
   autoAttached = false;
   disconnecting = false;
-  pendingNewTab: (TabInfo & { openerTabId: number; sourceFrameId: number }) | null = null;
+  pendingNewTab: DetectedPopup | null = null;
+  popupTargets = 0;
+  popupGesture = false;
+  popupGestureUrls: string[] = [];
   newTabListener: Parameters<typeof chrome.webNavigation.onCreatedNavigationTarget.addListener>[0] | null = null;
   fileChooserInProgress = false;
   webauthnPinIdentifier: string | null = null;
@@ -1115,6 +1122,10 @@ export class TabManager {
     if (session.captureEvents && !this.privateFill.isProtected(source.tabId!)) {
       session.events.handle(method, params as Record<string, unknown> | undefined);
     }
+    if (method === 'Page.windowOpen' && !('sessionId' in source && source.sessionId) && session.popupGesture) {
+      const event = params as { userGesture?: boolean; url?: string } | undefined;
+      if (event?.userGesture === true && typeof event.url === 'string') session.popupGestureUrls.push(event.url);
+    }
 
     for (const waiter of this.eventWaiters) {
       if (waiter.method === method && waiter.tabId === source.tabId && waiter.generation === session.generation) {
@@ -1406,6 +1417,8 @@ export class TabManager {
     const session = this.session(tabId);
     // Clear any previous state
     session.pendingNewTab = null;
+    session.popupTargets = 0;
+    session.popupGestureUrls = [];
 
     // Remove existing listener if any
     if (session.newTabListener) {
@@ -1413,18 +1426,27 @@ export class TabManager {
     }
 
     session.newTabListener = ({ tabId: createdId, sourceTabId, sourceFrameId, url }) => {
-      if (sourceTabId !== tabId || !/^https?:/i.test(url)) return;
-      session.pendingNewTab = { id: createdId, openerTabId: tabId, sourceFrameId, url, title: '', active: false, connected: false };
+      if (sourceTabId !== tabId) return;
+      session.popupTargets++;
+      session.pendingNewTab = { id: createdId, openerTabId: tabId, sourceFrameId, url, title: '', active: false, connected: false, privatePopupEligible: false };
     };
 
     chrome.webNavigation.onCreatedNavigationTarget.addListener(session.newTabListener);
     log.debug('[NewTabDetection] Started listening for new tabs');
   }
 
+  beginPopupGesture(tabId: number): void {
+    this.session(tabId).popupGesture = true;
+  }
+
+  endPopupGesture(tabId: number): void {
+    this.session(tabId).popupGesture = false;
+  }
+
   /**
    * Stop watching one tab and return any tab it opened, or null.
    */
-  stopNewTabDetection(tabId: number): (TabInfo & { openerTabId: number; sourceFrameId: number }) | null {
+  stopNewTabDetection(tabId: number): DetectedPopup | null {
     const session = this.sessions.get(tabId);
     if (!session) return null;
 
@@ -1438,6 +1460,9 @@ export class TabManager {
     session.pendingNewTab = null;
 
     if (newTab) {
+      newTab.privatePopupEligible = session.popupTargets === 1 && newTab.sourceFrameId === 0 &&
+        !!newTab.url && /^https?:/i.test(newTab.url) && session.popupGestureUrls.length === 1 &&
+        session.popupGestureUrls[0] === newTab.url;
       log.info(`[NewTabDetection] Returning detected new tab: ${newTab.id}`);
     }
 

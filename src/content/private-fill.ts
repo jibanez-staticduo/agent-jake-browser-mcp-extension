@@ -1,4 +1,6 @@
 import { getCurrentSnapshot, getElementByRef } from './aria-tree';
+import { getCompactElementByRef } from './compact-state';
+import { CONFIG } from '@/types/config';
 
 type Field = { origin: string; authorizedSelector: string; inputType: 'password' | 'text' };
 type Prepared = { ticket: string; element: HTMLInputElement; form: HTMLFormElement | null; field: Field; url: string; expires: number };
@@ -19,7 +21,7 @@ export function preparePrivateField(field: Field & { selector?: string; ref?: st
   if (!element || Boolean(field.selector) === Boolean(field.ref)) return false;
   let requested: NodeListOf<Element> | Array<Element | null>;
   if (field.selector) requested = document.querySelectorAll(field.selector);
-  else if (field.ref && /^\d+$/.test(field.ref)) requested = document.querySelectorAll(`[data-hx="${field.ref}"]`);
+  else if (field.ref && /^\d+$/.test(field.ref)) requested = [getCompactElementByRef(field.ref, CONFIG.MAX_SNAPSHOT_AGE_MS) ?? null];
   else if (field.ref && getCurrentSnapshot()) requested = [getElementByRef(field.ref)];
   else return false;
   if (requested.length !== 1 || requested[0] !== element) return false;
@@ -47,17 +49,35 @@ export function writePrivateField({ ticket, value }: { ticket: string; value: st
   return true;
 }
 
-export function submitPrivateField({ ticket }: { ticket: string }) {
+export async function submitPrivateField({ ticket }: { ticket: string }) {
   const grant = filled;
   if (!grant || grant.ticket !== ticket || findField(grant.field) !== grant.element || !grant.element.value) return false;
   const { form } = grant;
-  const allowed = () => form && grant.element.form === form && findField(grant.field) === grant.element &&
-    form.method === 'post' &&
-    (form.target || document.querySelector('base[target]')?.getAttribute('target') || '_self').toLowerCase() === '_self' &&
-    new URL(form.action, location.href).origin === grant.field.origin;
-  // Validation can invoke page listeners. Recheck the live destination afterwards.
-  if (!form || !allowed() || !HTMLFormElement.prototype.checkValidity.call(form) || !allowed()) return false;
+  if (!form) return false;
+  const read = (key: 'method' | 'target' | 'action' | 'enctype'): string =>
+    Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, key)!.get!.call(form);
+  const allowed = () => {
+    if (grant.element.form !== form || findField(grant.field) !== grant.element || read('method') !== 'post') return;
+    const target = read('target') || document.querySelector('base[target]')?.getAttribute('target') || '_self';
+    const destination = new URL(read('action'), location.href);
+    if (target.toLowerCase() === '_self' && destination.origin === grant.field.origin) return destination;
+  };
+  if (!allowed() || !HTMLFormElement.prototype.checkValidity.call(form)) return false;
+  const destination = allowed();
+  if (!destination) return false;
+  const enctype = read('enctype');
+  if (enctype !== 'application/x-www-form-urlencoded' && enctype !== 'multipart/form-data') return false;
+  const data = new FormData(form);
+  if (allowed()?.href !== destination.href || read('enctype') !== enctype) return false;
+  const encoded = new URLSearchParams();
+  if (enctype === 'application/x-www-form-urlencoded') {
+    for (const [name, value] of data) encoded.append(name, typeof value === 'string' ? value : value.name);
+  }
   filled = undefined;
-  HTMLFormElement.prototype.requestSubmit.call(form);
+  // The receiving page can observe the form data. Pin the network destination and do not follow redirects.
+  void fetch(destination, {
+    method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'manual',
+    body: enctype === 'multipart/form-data' ? data : encoded,
+  }).catch(() => undefined);
   return true;
 }

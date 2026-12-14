@@ -64,7 +64,7 @@ async function handleRequest(request: ContentScriptRequest): Promise<unknown> {
     try {
       if (action === 'privateFieldPrepare') return preparePrivateField(payload as Parameters<typeof preparePrivateField>[0]);
       if (action === 'privateFieldWrite') return writePrivateField(payload as Parameters<typeof writePrivateField>[0]);
-      if (action === 'privateFieldSubmit') return submitPrivateField(payload as Parameters<typeof submitPrivateField>[0]);
+      if (action === 'privateFieldSubmit') return await submitPrivateField(payload as Parameters<typeof submitPrivateField>[0]);
     } catch { return false; }
   }
 

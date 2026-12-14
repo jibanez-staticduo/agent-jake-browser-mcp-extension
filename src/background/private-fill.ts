@@ -10,7 +10,7 @@ const field = target.extend({
 });
 const write = target.extend({ ticket: z.string().uuid(), value: z.string().min(1).max(16_384) });
 const submit = target.extend({ alias: z.string(), origin: z.string(), authorizedSelector: z.string() });
-type Grant = z.infer<typeof field> & { documentId: string; windowId: number; url: string; ticket: string; expires: number };
+type Grant = z.infer<typeof field> & { documentId: string; windowId: number; url: string; ticket: string; expires: number; connectionSignal?: AbortSignal };
 
 export function isPrivateFillMessage(type: string): boolean {
   return type === 'private_fill_prepare' || type === 'private_fill_write' || type === 'private_fill_submit';
@@ -58,7 +58,10 @@ export class PrivateFill {
     const invalidate = ({ tabId, frameId }: { tabId: number; frameId: number }) => {
       if (frameId === 0) this.pending.delete(tabId);
     };
-    chrome.webNavigation.onBeforeNavigate?.addListener(invalidate);
+    chrome.webNavigation.onBeforeNavigate?.addListener(event => {
+      invalidate(event);
+      if (event.frameId === 0) this.filled.delete(event.tabId);
+    });
     chrome.webNavigation.onHistoryStateUpdated?.addListener(invalidate);
     chrome.webNavigation.onReferenceFragmentUpdated?.addListener(invalidate);
   }
@@ -76,7 +79,8 @@ export class PrivateFill {
     return this.protectedTabs.size > 0;
   }
 
-  async handle(type: string, payload: unknown, signal: AbortSignal, browser: TabManager) {
+  async handle(type: string, payload: unknown, signal: AbortSignal, browser: TabManager, connectionSignal?: AbortSignal) {
+    signal.throwIfAborted();
     if (type === 'private_fill_prepare') {
       const request = field.parse(payload);
       if (isExtensionReloading() || this.isProtected(request.targetTabId)) return { prepared: false };
@@ -90,24 +94,33 @@ export class PrivateFill {
       });
       signal.throwIfAborted();
       if (!ready || isExtensionReloading()) return { prepared: false };
-      this.pending.set(request.targetTabId, { ...request, ...document, ticket, expires: Date.now() + 20_000 });
+      this.pending.set(request.targetTabId, { ...request, ...document, ticket, expires: Date.now() + 20_000, connectionSignal });
       return { ticket };
     }
 
     if (type === 'private_fill_write') {
       const request = write.parse(payload);
       const grant = this.pending.get(request.targetTabId);
-      if (!grant || grant.ticket !== request.ticket || grant.sessionId !== request.sessionId ||
+      if (!grant || grant.ticket !== request.ticket || grant.sessionId !== request.sessionId || grant.connectionSignal !== connectionSignal ||
           Date.now() > grant.expires || this.isProtected(request.targetTabId)) return { filled: false };
       if (!await this.isCurrent(grant, true) || this.pending.get(request.targetTabId) !== grant || isExtensionReloading()) return { filled: false };
       signal.throwIfAborted();
       this.protectedTabs.add(request.targetTabId);
-      browser.eventsFor(request.targetTabId).reset();
-      await this.save();
-      signal.throwIfAborted();
-      if (!await this.isCurrent(grant, true) || this.pending.get(request.targetTabId) !== grant) return { filled: false };
-      signal.throwIfAborted();
-      this.pending.delete(request.targetTabId);
+      let dispatched = false;
+      try {
+        browser.eventsFor(request.targetTabId).reset();
+        await this.save();
+        signal.throwIfAborted();
+        if (!await this.isCurrent(grant, true) || this.pending.get(request.targetTabId) !== grant) return { filled: false };
+        signal.throwIfAborted();
+        this.pending.delete(request.targetTabId);
+        dispatched = true;
+      } finally {
+        if (!dispatched) {
+          this.protectedTabs.delete(request.targetTabId);
+          await this.save().catch(() => undefined);
+        }
+      }
       const filled = await inDocument(request.targetTabId, grant.documentId, 'privateFieldWrite', {
         ticket: request.ticket, value: request.value,
       });
@@ -117,7 +130,7 @@ export class PrivateFill {
 
     const request = submit.parse(payload);
     const grant = this.filled.get(request.targetTabId);
-    if (!grant || grant.alias !== request.alias || grant.origin !== request.origin || grant.authorizedSelector !== request.authorizedSelector ||
+    if (!grant || grant.connectionSignal !== connectionSignal || grant.alias !== request.alias || grant.origin !== request.origin || grant.authorizedSelector !== request.authorizedSelector ||
         grant.sessionId !== request.sessionId || !await this.isCurrent(grant)) return { submitted: false };
     signal.throwIfAborted();
     const submitted = await inDocument(request.targetTabId, grant.documentId, 'privateFieldSubmit', { ticket: grant.ticket });

@@ -38,13 +38,24 @@ export interface CompactState {
   digest: string;
 }
 
-/** Tag every visible interactive element with data-hx="n" and describe it. */
+let nextCompactRef = 0;
+let compactElements = new Map<number, Element>();
+let compactSnapshotAt = 0;
+
+export function getCompactElementByRef(ref: string, maxAgeMs: number): Element | undefined {
+  if (Date.now() - compactSnapshotAt > maxAgeMs) return;
+  const element = compactElements.get(Number(ref));
+  if (element?.isConnected) return element;
+}
+
+/** Tag every visible interactive element with a document-local reference and describe it. */
 export function generateCompactState(max = 150): CompactState {
   document.querySelectorAll('[data-hx]').forEach((e) => e.removeAttribute('data-hx'));
+  compactElements = new Map();
+  compactSnapshotAt = Date.now();
 
   const all = document.querySelectorAll(INTERACTIVE_SELECTOR);
   const els: CompactElement[] = [];
-  let i = 0;
 
   for (const el of Array.from(all)) {
     const rect = el.getBoundingClientRect();
@@ -72,9 +83,11 @@ export function generateCompactState(max = 150): CompactState {
       name = (label as HTMLElement | null)?.innerText || '';
     }
 
-    el.setAttribute('data-hx', String(i));
+    const ref = nextCompactRef++;
+    el.setAttribute('data-hx', String(ref));
+    compactElements.set(ref, el);
     els.push({
-      i,
+      i: ref,
       tag: el.tagName.toLowerCase(),
       type: inputType.slice(0, 12),
       name: name.trim().replace(/\s+/g, ' ').slice(0, 60),
@@ -82,7 +95,7 @@ export function generateCompactState(max = 150): CompactState {
       disabled: !!(anyEl.disabled || el.getAttribute('aria-disabled') === 'true'),
     });
 
-    if (++i >= max) break;
+    if (els.length >= max) break;
   }
 
   const body = (document.body?.innerText || '').replace(/\s+/g, ' ');

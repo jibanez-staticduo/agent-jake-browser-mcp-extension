@@ -36,6 +36,8 @@ function fakeContext(content: Record<string, (payload: Record<string, unknown>) 
     tabManager: {
       tabId: () => Promise.resolve(1),
       startNewTabDetection: vi.fn(),
+      beginPopupGesture: vi.fn(),
+      endPopupGesture: vi.fn(),
       stopNewTabDetection: vi.fn(() => null),
       sendDebuggerCommand: vi.fn().mockResolvedValue({}),
     },

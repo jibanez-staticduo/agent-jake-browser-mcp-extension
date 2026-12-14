@@ -81,7 +81,7 @@ export async function routeToTargetTab(
 
 /** Pinned methods that act now, so the call's tab must already be resolved when they are used. */
 const SYNC_PINNED = new Set<PropertyKey>([
-  'beginFileChooser', 'endFileChooser', 'startNewTabDetection', 'stopNewTabDetection',
+  'beginFileChooser', 'endFileChooser', 'startNewTabDetection', 'stopNewTabDetection', 'beginPopupGesture', 'endPopupGesture',
   'isAutoAttached', 'reapplyLiveConnectionUi',
 ]);
 
@@ -147,7 +147,7 @@ export function pinnedToTab(tabManager: TabManager, routed: number | null, fence
 }
 
 /** What a cut call may still do from its catch/finally: let go of what it took, never act. */
-const LETTING_GO = new Set<PropertyKey>(['stopNewTabDetection', 'endFileChooser']);
+const LETTING_GO = new Set<PropertyKey>(['stopNewTabDetection', 'endPopupGesture', 'endFileChooser']);
 
 /**
  * The TabManager as one call sees it: once the gate cuts the call (agent/bridge.ts) every method
@@ -199,7 +199,7 @@ export function createToolHandlers(browser: TabManager) {
    * Handle one call (from the WebSocket or the copilot). `signal` is the gate's cut: when it
    * aborts, nothing this call left running touches the browser again.
    */
-  return async function handleMessage(message: IncomingMessage, signal = new AbortController().signal): Promise<OutgoingMessage> {
+  return async function handleMessage(message: IncomingMessage, signal = new AbortController().signal, connectionSignal?: AbortSignal): Promise<OutgoingMessage> {
     const { id, type, payload } = message;
     const privateFill = isPrivateFillMessage(type);
     const readingSecret = type === 'browser_read_secret';
@@ -212,7 +212,8 @@ export function createToolHandlers(browser: TabManager) {
 
     try {
       if (privateFill) {
-        const result = await browser.privateFill.handle(type, payload, signal, browser);
+        const lifetime = connectionSignal ? AbortSignal.any([signal, connectionSignal]) : signal;
+        const result = await browser.privateFill.handle(type, payload, lifetime, browser, connectionSignal);
         return { id, success: true, result };
       }
       if (browser.privateFill?.hasProtectedTabs()) {

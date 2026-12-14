@@ -86,8 +86,13 @@ export function createInteractionHandlers(ctx: HandlerContext): HandlerMap {
         trusted = false;
       } else {
         await ctx.dispatchMouseEventTyped('mouseMoved', coords.x, coords.y);
-        await ctx.dispatchMouseEventTyped('mousePressed', coords.x, coords.y, 'left', 1);
-        await ctx.dispatchMouseEventTyped('mouseReleased', coords.x, coords.y, 'left', 1);
+        if (frameId === 0) ctx.tabManager.beginPopupGesture();
+        try {
+          await ctx.dispatchMouseEventTyped('mousePressed', coords.x, coords.y, 'left', 1);
+          await ctx.dispatchMouseEventTyped('mouseReleased', coords.x, coords.y, 'left', 1);
+        } finally {
+          if (frameId === 0) ctx.tabManager.endPopupGesture();
+        }
       }
 
       const result = await waitForStableOrNavigation(initialUrl, frameId);
